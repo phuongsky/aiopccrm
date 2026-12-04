@@ -1,0 +1,142 @@
+# Route Parity Report (Node.js vs Rust)
+
+- Node routes: 125
+- Rust routes: 104
+- Matched: 103
+- Only in Node (backlog to port): 22
+- Only in Rust: 1
+
+## Only in Node (cần port hoặc xác nhận bỏ)
+
+- `GET /api/auth/logout`
+- `GET /api/auth/webhook`
+- `GET /api/auth/zalo/logout`
+- `GET /api/auth/zalo/webhook`
+- `GET /api/zalo/logout`
+- `GET /api/zalo/webhook`
+- `GET /api/zalo/zalo/logout`
+- `GET /api/zalo/zalo/webhook`
+- `POST /api/auth/google`
+- `POST /api/auth/logout`
+- `POST /api/auth/manual-login`
+- `POST /api/auth/webhook`
+- `POST /api/auth/zalo/logout`
+- `POST /api/auth/zalo/manual-login`
+- `POST /api/auth/zalo/webhook`
+- `POST /api/zalo/google`
+- `POST /api/zalo/logout`
+- `POST /api/zalo/manual-login`
+- `POST /api/zalo/webhook`
+- `POST /api/zalo/zalo/logout`
+- `POST /api/zalo/zalo/manual-login`
+- `POST /api/zalo/zalo/webhook`
+
+## Only in Rust
+
+- `GET /ws`
+
+## Matched
+
+- `DELETE /api/agents/{id}/permissions/{toolId}`
+- `DELETE /api/knowledge/{documentId}`
+- `DELETE /api/settings/accounts/{id}`
+- `DELETE /api/settings/logs`
+- `DELETE /api/settings/lookups/{id}`
+- `DELETE /api/tasks/{id}`
+- `DELETE /api/tools/{id}`
+- `GET /api/agents`
+- `GET /api/agents/{id}`
+- `GET /api/agents/{id}/audit-logs`
+- `GET /api/agents/{id}/tasks`
+- `GET /api/audit-logs`
+- `GET /api/auth/check-session`
+- `GET /api/auth/config`
+- `GET /api/auth/me`
+- `GET /api/auth/status`
+- `GET /api/auth/zalo/check-session`
+- `GET /api/auth/zalo/status`
+- `GET /api/decisions`
+- `GET /api/departments`
+- `GET /api/knowledge`
+- `GET /api/knowledge/search`
+- `GET /api/notifications/preferences`
+- `GET /api/notifications/status`
+- `GET /api/onboarding/status`
+- `GET /api/settings`
+- `GET /api/settings/accounts`
+- `GET /api/settings/auth-channels`
+- `GET /api/settings/cockpit-nav`
+- `GET /api/settings/datasource`
+- `GET /api/settings/llm`
+- `GET /api/settings/logs`
+- `GET /api/settings/lookups`
+- `GET /api/settings/rbac`
+- `GET /api/tasks`
+- `GET /api/tasks/{id}`
+- `GET /api/tasks/trash/count`
+- `GET /api/tasks/trash/list`
+- `GET /api/tools`
+- `GET /api/tools/{id}`
+- `GET /api/zalo/check-session`
+- `GET /api/zalo/config`
+- `GET /api/zalo/me`
+- `GET /api/zalo/status`
+- `GET /api/zalo/zalo/check-session`
+- `GET /api/zalo/zalo/status`
+- `GET /health`
+- `PATCH /api/agents/{id}`
+- `PATCH /api/agents/{id}/budget`
+- `PATCH /api/departments/{id}`
+- `PATCH /api/tasks/{id}/deliverable`
+- `PATCH /api/tools/{id}`
+- `POST /api/agents`
+- `POST /api/agents/{id}/fire`
+- `POST /api/agents/{id}/permissions`
+- `POST /api/agents/{id}/rehire`
+- `POST /api/agents/{id}/reset-cost`
+- `POST /api/auth/enable-2fa`
+- `POST /api/auth/login`
+- `POST /api/auth/setup-2fa`
+- `POST /api/auth/verify-2fa`
+- `POST /api/commands`
+- `POST /api/decisions/{id}/approve`
+- `POST /api/decisions/{id}/reject`
+- `POST /api/departments`
+- `POST /api/knowledge`
+- `POST /api/knowledge/parse-file`
+- `POST /api/notifications/farewell`
+- `POST /api/notifications/reset`
+- `POST /api/notifications/test`
+- `POST /api/onboarding/apply-plan`
+- `POST /api/onboarding/generate-plan`
+- `POST /api/settings/accounts`
+- `POST /api/settings/custom-llm-models`
+- `POST /api/settings/datasource/test`
+- `POST /api/settings/llm/reset`
+- `POST /api/settings/lookups`
+- `POST /api/settings/lookups/reset-defaults`
+- `POST /api/settings/rbac/reset-defaults`
+- `POST /api/settings/reset-company-cost`
+- `POST /api/settings/test-llm`
+- `POST /api/tasks/{id}/internal-review`
+- `POST /api/tasks/{id}/notify`
+- `POST /api/tasks/{id}/requeue`
+- `POST /api/tasks/{id}/restore`
+- `POST /api/tasks/{id}/trash`
+- `POST /api/tasks/trash/all`
+- `POST /api/tasks/trash/empty`
+- `POST /api/tools`
+- `POST /api/zalo/enable-2fa`
+- `POST /api/zalo/login`
+- `POST /api/zalo/setup-2fa`
+- `POST /api/zalo/verify-2fa`
+- `PUT /api/notifications/preferences`
+- `PUT /api/settings`
+- `PUT /api/settings/accounts/{id}`
+- `PUT /api/settings/accounts/{id}/password`
+- `PUT /api/settings/auth-channels`
+- `PUT /api/settings/cockpit-nav`
+- `PUT /api/settings/datasource`
+- `PUT /api/settings/llm`
+- `PUT /api/settings/lookups/{id}`
+- `PUT /api/settings/rbac`

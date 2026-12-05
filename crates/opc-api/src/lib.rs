@@ -15,18 +15,54 @@ use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
 
+fn is_allowed_cors_origin(origin: &str, configured: &str) -> bool {
+    if configured
+        .split(',')
+        .map(str::trim)
+        .any(|allowed| !allowed.is_empty() && (allowed == "*" || allowed == origin))
+    {
+        return true;
+    }
+
+    const LOCAL_PREFIXES: &[&str] = &[
+        "http://localhost",
+        "https://localhost",
+        "http://127.0.0.1",
+        "https://127.0.0.1",
+        "http://[::1]",
+        "https://[::1]",
+        "tauri://",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "asset://",
+        "app://",
+    ];
+    if LOCAL_PREFIXES.iter().any(|p| origin.starts_with(p)) {
+        return true;
+    }
+
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    if let Some(authority) = rest {
+        let host_port = authority.split('/').next().unwrap_or("");
+        let host = host_port.split(':').next().unwrap_or("");
+        if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+            return ip.is_private() || ip.is_loopback();
+        }
+    }
+
+    false
+}
+
 pub fn build_router(state: AppState) -> Router {
     let cors_origin = state.config.cors_origin.clone();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _| {
-            let Ok(s) = origin.to_str() else {
-                return false;
-            };
-            s == cors_origin
-                || s.starts_with("http://localhost")
-                || s.starts_with("http://127.0.0.1")
-                || s.starts_with("tauri://")
-                || s.starts_with("http://tauri.localhost")
+            origin
+                .to_str()
+                .map(|s| is_allowed_cors_origin(s, &cors_origin))
+                .unwrap_or(false)
         }))
         .allow_credentials(true)
         .allow_methods([
@@ -40,6 +76,7 @@ pub fn build_router(state: AppState) -> Router {
         .allow_headers([
             header::CONTENT_TYPE,
             header::AUTHORIZATION,
+            header::ACCEPT,
             header::HeaderName::from_static("x-totp-code"),
         ]);
 

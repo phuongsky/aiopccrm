@@ -939,3 +939,48 @@ async fn contract_google_zalo_logout_and_parse_file() {
     .await;
     assert_eq!(parse_empty.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn contract_cors_allows_lan_preflight_and_rejects_untrusted_public_origin() {
+    let (app, _state) = setup_app().await;
+
+    let lan_preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/settings/cockpit-nav")
+        .header("origin", "http://192.168.1.17:3000")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "authorization,content-type")
+        .body(Body::empty())
+        .unwrap();
+
+    let lan_resp = app.clone().oneshot(lan_preflight).await.unwrap();
+    assert_eq!(lan_resp.status(), StatusCode::OK);
+    assert_eq!(
+        lan_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://192.168.1.17:3000")
+    );
+    assert_eq!(
+        lan_resp
+            .headers()
+            .get("access-control-allow-credentials")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    let untrusted_preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/settings/cockpit-nav")
+        .header("origin", "https://evil.example.com")
+        .header("access-control-request-method", "GET")
+        .body(Body::empty())
+        .unwrap();
+
+    let untrusted_resp = app.oneshot(untrusted_preflight).await.unwrap();
+    assert!(untrusted_resp
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+}

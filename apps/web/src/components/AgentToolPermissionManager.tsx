@@ -229,20 +229,30 @@ export function AgentToolPermissionManager({
     e.preventDefault();
     setSubmittingCreate(true);
     setCreateError("");
+    const targetToolId = newToolId.trim();
+    let createdToolId = targetToolId;
+    let toolCreated = false;
+
     try {
       const tool = (await createTool({
-        id: newToolId.trim(),
+        id: targetToolId,
         name: newToolName.trim(),
         description: newToolDesc.trim() || undefined,
         riskLevel: newToolRisk,
         requiresApproval: newToolRequiresApproval,
-      })) as ToolItem;
+      })) as ToolItem | undefined;
+
+      createdToolId = tool?.id || targetToolId;
+      toolCreated = true;
 
       await loadAllTools();
 
       // Tự động cấp quyền cho Agent hiện tại nếu được chọn
       if (autoGrantNewTool) {
-        await setAgentToolPermission(agentId, tool.id, newToolGrantLevel);
+        if (!createdToolId) {
+          throw new Error("Không xác định được Tool ID sau khi tạo để cấp quyền.");
+        }
+        await setAgentToolPermission(agentId, createdToolId, newToolGrantLevel);
       }
 
       setShowCreateModal(false);
@@ -254,7 +264,15 @@ export function AgentToolPermissionManager({
       setNewToolRequiresApproval(false);
       onUpdated();
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "Tạo tool thất bại");
+      if (toolCreated) {
+        onUpdated();
+        const reason = err instanceof Error ? err.message : "Cấp quyền thất bại";
+        setCreateError(
+          `Đã tạo tool "${createdToolId}", nhưng tự động cấp quyền thất bại: ${reason}`
+        );
+      } else {
+        setCreateError(err instanceof Error ? err.message : "Tạo tool thất bại");
+      }
     } finally {
       setSubmittingCreate(false);
     }
@@ -333,14 +351,21 @@ export function AgentToolPermissionManager({
       ) : (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
           {permissions.map((p) => {
-            const risk = RISK_CONFIG[p.tool.riskLevel] ?? RISK_CONFIG.R1;
+            const tool = p.tool ?? {
+              id: p.toolId,
+              name: p.toolId,
+              description: null,
+              riskLevel: "R1",
+              requiresApproval: false,
+            };
+            const risk = RISK_CONFIG[tool.riskLevel] ?? RISK_CONFIG.R1;
             const perm = PERMISSION_LEVELS.find((l) => l.level === p.permissionLevel) ?? PERMISSION_LEVELS[1];
             const willRequireApproval =
               p.permissionLevel === "L5" ||
               p.permissionLevel === "L6" ||
-              p.tool.riskLevel === "R3" ||
-              p.tool.riskLevel === "R4" ||
-              p.tool.requiresApproval;
+              tool.riskLevel === "R3" ||
+              tool.riskLevel === "R4" ||
+              tool.requiresApproval;
 
             return (
               <div
@@ -351,7 +376,7 @@ export function AgentToolPermissionManager({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-semibold text-zinc-200 truncate group-hover:text-zinc-100">
-                        {p.tool.name}
+                        {tool.name}
                       </p>
                       <p className="font-mono text-[10px] text-zinc-500 truncate">{p.toolId}</p>
                     </div>
@@ -368,7 +393,7 @@ export function AgentToolPermissionManager({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleRemovePermission(p.toolId, p.tool.name)}
+                          onClick={() => handleRemovePermission(p.toolId, tool.name)}
                           title="Gỡ quyền khỏi Agent"
                           className="rounded p-1 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-400 transition-colors cursor-pointer"
                         >
@@ -378,9 +403,9 @@ export function AgentToolPermissionManager({
                     )}
                   </div>
 
-                  {p.tool.description && (
+                  {tool.description && (
                     <p className="line-clamp-2 text-[11px] text-zinc-400 leading-relaxed">
-                      {p.tool.description}
+                      {tool.description}
                     </p>
                   )}
                 </div>
@@ -393,7 +418,7 @@ export function AgentToolPermissionManager({
                     </span>
                     <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono ${risk.badge}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${risk.dot}`} />
-                      {p.tool.riskLevel}
+                      {tool.riskLevel}
                     </span>
                   </div>
 

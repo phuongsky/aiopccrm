@@ -1,0 +1,13 @@
+{
+  "name": "@ai-opc/zalo-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal zca-js sidecar HTTP bridge for the AI-OPC Rust backend",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "zca-js": "^2.0.0"
+  }
+}

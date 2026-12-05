@@ -7,7 +7,11 @@ edition.workspace = true
 opc-types = { path = "../opc-types" }
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
+sqlx.workspace = true
+tiberius.workspace = true
 reqwest.workspace = true
 tracing.workspace = true

@@ -14,6 +14,7 @@ import {
   DEFAULT_MODELS,
 } from "../lib/llm/resolveProvider";
 import { generateContent } from "../lib/llm";
+import { fetchCustomLlmModels } from "../lib/llm/custom";
 import { lookupService } from "../modules/lookups/lookupService";
 import { getSystemLogs, clearSystemLogs } from "../modules/systemLogs/systemLogger";
 import { rbacService } from "../modules/rbac/rbacService";
@@ -242,13 +243,28 @@ settingsRouter.post("/llm/reset", async (_req, res) => {
   }
 });
 
+// POST /api/settings/custom-llm-models — Lấy danh sách model khả dụng từ Custom / Local AI server
+settingsRouter.post("/custom-llm-models", async (req, res) => {
+  const { customLlmUrl, customLlmApiKey } = req.body || {};
+  const effective = getEffectiveLlmConfig({
+    ...(customLlmUrl ? { customLlmUrl } : {}),
+    ...(customLlmApiKey && !String(customLlmApiKey).includes("••••")
+      ? { customLlmApiKey }
+      : {}),
+  });
+
+  const baseUrl = effective.customLlmUrl || "http://localhost:11434/v1";
+  const models = await fetchCustomLlmModels(baseUrl, effective.customLlmApiKey || undefined);
+  res.json({ baseUrl, models });
+});
+
 // POST /api/settings/test-llm — Kiểm tra kết nối AI Gateway tức thì
 settingsRouter.post("/test-llm", async (req, res) => {
   const { provider, model, apiKey, customLlmUrl, customLlmApiKey, temperature } = req.body || {};
 
   const override: any = {};
   if (provider) override.llmProvider = provider === "auto" ? null : provider;
-  if (model) override.orchestratorModel = model;
+  if (model && String(model).trim()) override.orchestratorModel = String(model).trim();
   if (apiKey && !apiKey.includes("••••")) {
     if (provider === "gemini") override.geminiApiKey = apiKey;
     if (provider === "openai") override.openaiApiKey = apiKey;
@@ -259,12 +275,29 @@ settingsRouter.post("/test-llm", async (req, res) => {
   if (temperature !== undefined && temperature !== null) override.temperature = Number(temperature);
 
   const startMs = Date.now();
+  let resolved = resolveLlm(override);
   try {
-    const resolved = resolveLlm(override);
+    // Nếu đang dùng Custom / Local AI mà chưa chỉ định model (hoặc để auto), tự dò model từ /v1/models
+    if (
+      resolved?.provider === "custom" &&
+      (!override.orchestratorModel || override.orchestratorModel === "auto") &&
+      resolved.baseUrl
+    ) {
+      const discovered = await fetchCustomLlmModels(resolved.baseUrl, resolved.apiKey);
+      if (discovered.length > 0) {
+        override.orchestratorModel = discovered[0];
+        resolved = resolveLlm(override);
+      }
+    }
+
     const result = await generateContent(
       "Bạn là AI kiểm tra kết nối hệ thống AI-OPC. Hãy trả lời ngắn gọn đúng 1 câu.",
       "Kiểm tra kết nối: Xác nhận hệ thống AI-OPC đã sẵn sàng hoạt động.",
-      { maxTokens: 80, temperature: 0.1 },
+      {
+        maxTokens: 80,
+        temperature: 0.1,
+        singleProviderOnly: Boolean(provider && provider !== "auto"),
+      },
       override
     );
     const latencyMs = Date.now() - startMs;
@@ -279,10 +312,40 @@ settingsRouter.post("/test-llm", async (req, res) => {
     });
   } catch (err: any) {
     const latencyMs = Date.now() - startMs;
+    const rawError = err?.message || "Không thể kết nối tới nhà cung cấp AI";
+    let availableModels: string[] = [];
+
+    if (
+      resolved?.provider === "custom" &&
+      resolved.baseUrl &&
+      /404|not\s*found|does not exist|unknown model/i.test(rawError)
+    ) {
+      availableModels = await fetchCustomLlmModels(resolved.baseUrl, resolved.apiKey);
+    }
+
+    // Phát hiện trường hợp AI-OPC gửi model A nhưng gateway/proxy phía server lại báo lỗi model B (vd: llama3)
+    const mentionedModelMatch = rawError.match(/model\s+[`"']?([a-zA-Z0-9._:/-]+)[`"']?\s+does not exist/i);
+    const mentionedModel = mentionedModelMatch?.[1];
+    const mismatchNote =
+      resolved?.provider === "custom" &&
+      resolved.model &&
+      mentionedModel &&
+      mentionedModel !== resolved.model
+        ? `\n\nLưu ý: AI-OPC đã gửi model "${resolved.model}" tới ${resolved.baseUrl}, nhưng gateway/proxy phản hồi lỗi với model "${mentionedModel}". Hãy kiểm tra lại mapping/alias trên gateway hoặc chọn model khả dụng bên dưới.`
+        : "";
+
+    const hint =
+      availableModels.length > 0
+        ? `\n\nModel khả dụng trên server (${resolved?.baseUrl}): ${availableModels.join(", ")}`
+        : "";
+
     res.status(400).json({
       success: false,
       latencyMs,
-      error: err.message || "Không thể kết nối tới nhà cung cấp AI",
+      provider: resolved?.provider || "unknown",
+      modelUsed: resolved?.model || "unknown",
+      error: `${rawError}${mismatchNote}${hint}`,
+      ...(availableModels.length > 0 ? { availableModels } : {}),
     });
   }
 });

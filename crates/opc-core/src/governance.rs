@@ -1,16 +1,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use opc_db::{NewAuditLog, NewDecisionPackage, Repositories};
-use opc_integrations::{chunk_text, Notifier};
-use opc_llm::{cosine_similarity, local_embed};
+use opc_integrations::Notifier;
 use opc_types::{
     AgentStatus, CompanyEvent, CompanyEventType, PermissionLevel, RiskLevel, ToolExecutionResult,
     ToolExecutionStatus,
 };
 use tokio::sync::{broadcast, RwLock};
 use uuid::Uuid;
+
+pub use crate::drivers::{DriverContext, ToolDriver};
 
 /// Rulebook Permission Matrix:
 /// Maps RiskLevel (R0..R4) to the minimum required PermissionLevel (L0..L6).
@@ -26,99 +26,6 @@ pub fn required_permission_for_risk(risk: RiskLevel) -> PermissionLevel {
 
 pub fn has_sufficient_permission(granted: PermissionLevel, risk: RiskLevel) -> bool {
     granted != PermissionLevel::L0 && granted >= required_permission_for_risk(risk)
-}
-
-#[async_trait]
-pub trait ToolDriver: Send + Sync {
-    fn tool_id(&self) -> &'static str;
-    async fn execute(
-        &self,
-        params: serde_json::Value,
-        repos: &Repositories,
-    ) -> Result<serde_json::Value, String>;
-}
-
-pub struct KnowledgeSearchDriver;
-
-#[async_trait]
-impl ToolDriver for KnowledgeSearchDriver {
-    fn tool_id(&self) -> &'static str {
-        "knowledge_search"
-    }
-
-    async fn execute(
-        &self,
-        params: serde_json::Value,
-        repos: &Repositories,
-    ) -> Result<serde_json::Value, String> {
-        let query = params["query"].as_str().unwrap_or_default();
-        let top_k = params["topK"].as_u64().unwrap_or(5) as usize;
-        let q_vec = local_embed(query);
-        let chunks = repos
-            .knowledge
-            .list_all_chunks()
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let mut scored: Vec<_> = chunks
-            .into_iter()
-            .map(|c| {
-                let score = cosine_similarity(&q_vec, &c.embedding);
-                serde_json::json!({
-                    "title": c.title,
-                    "content": c.content,
-                    "source": c.source,
-                    "score": score
-                })
-            })
-            .collect();
-        scored.sort_by(|a, b| {
-            b["score"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .partial_cmp(&a["score"].as_f64().unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        scored.truncate(top_k);
-        Ok(serde_json::Value::Array(scored))
-    }
-}
-
-pub struct KnowledgeIngestDriver;
-
-#[async_trait]
-impl ToolDriver for KnowledgeIngestDriver {
-    fn tool_id(&self) -> &'static str {
-        "knowledge_ingest"
-    }
-
-    async fn execute(
-        &self,
-        params: serde_json::Value,
-        repos: &Repositories,
-    ) -> Result<serde_json::Value, String> {
-        let title = params["title"].as_str().unwrap_or("Untitled").to_string();
-        let content = params["content"].as_str().unwrap_or_default();
-        let source = params["source"].as_str().map(ToString::to_string);
-        let doc_id = Uuid::new_v4().to_string();
-        let chunks = chunk_text(content, 800, 120)
-            .into_iter()
-            .map(|c| opc_db::NewKnowledgeChunk {
-                id: Uuid::new_v4().to_string(),
-                document_id: doc_id.clone(),
-                title: title.clone(),
-                embedding: local_embed(&c),
-                content: c,
-                source: source.clone(),
-            })
-            .collect::<Vec<_>>();
-        let inserted = repos
-            .knowledge
-            .insert_chunks(chunks)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({ "documentId": doc_id, "chunks": inserted }))
-    }
 }
 
 pub struct ToolGateway {
@@ -143,11 +50,19 @@ impl ToolGateway {
     }
 
     pub async fn register_default_drivers(&self) {
+        let ext: Arc<dyn crate::drivers::ExternalDbExecutor> =
+            Arc::new(crate::drivers::UnconfiguredExternalDbExecutor);
+        self.register_default_drivers_with_external_db(ext).await;
+    }
+
+    pub async fn register_default_drivers_with_external_db(
+        &self,
+        ext: Arc<dyn crate::drivers::ExternalDbExecutor>,
+    ) {
         let mut map = self.drivers.write().await;
-        let ks: Arc<dyn ToolDriver> = Arc::new(KnowledgeSearchDriver);
-        let ki: Arc<dyn ToolDriver> = Arc::new(KnowledgeIngestDriver);
-        map.insert(ks.tool_id().to_string(), ks);
-        map.insert(ki.tool_id().to_string(), ki);
+        for drv in crate::drivers::build_default_drivers(ext) {
+            map.insert(drv.tool_id().to_string(), drv);
+        }
     }
 
     pub async fn register_driver(&self, driver: Arc<dyn ToolDriver>) {
@@ -344,23 +259,15 @@ impl ToolGateway {
                 .await;
         }
 
-        // Execute driver (or fallback stub for tools without native driver yet)
+        // Execute registered native driver (no fallback stub)
         let driver_opt = self.drivers.read().await.get(tool_id).cloned();
+        let ctx = DriverContext {
+            repos: &self.repos,
+            notifier: &self.notifier,
+        };
         let exec_res = match driver_opt {
-            Some(driver) => driver.execute(params.clone(), &self.repos).await,
-            None => {
-                if tool_id == "send_notification" {
-                    let msg = params["message"].as_str().unwrap_or("Notification from AI-OPC");
-                    let _ = self.notifier.send_telegram(None, None, msg).await;
-                    Ok(serde_json::json!({ "dispatched": true, "message": msg }))
-                } else {
-                    Ok(serde_json::json!({
-                        "toolId": tool_id,
-                        "executed": true,
-                        "params": params
-                    }))
-                }
-            }
+            Some(driver) => driver.execute(params.clone(), &ctx).await,
+            None => Err(format!("No native driver registered for tool '{tool_id}'")),
         };
 
         match exec_res {
@@ -441,6 +348,18 @@ impl ToolGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opc_db::{connect, seed_defaults};
+    use opc_integrations::IntegrationConfig;
+    use opc_types::ToolDefinition;
+
+    async fn setup_gateway(cfg: IntegrationConfig) -> (Repositories, ToolGateway) {
+        let repos = connect("sqlite", "sqlite::memory:").await.unwrap();
+        seed_defaults(&repos).await.unwrap();
+        let (tx, _) = broadcast::channel(32);
+        let gateway = ToolGateway::new(repos.clone(), tx, Notifier::new(cfg));
+        gateway.register_default_drivers().await;
+        (repos, gateway)
+    }
 
     #[test]
     fn permission_matrix_enforces_rulebook() {
@@ -449,5 +368,401 @@ mod tests {
         assert!(!has_sufficient_permission(PermissionLevel::L1, RiskLevel::R1));
         assert!(has_sufficient_permission(PermissionLevel::L2, RiskLevel::R1));
         assert!(has_sufficient_permission(PermissionLevel::L5, RiskLevel::R4));
+    }
+
+    #[tokio::test]
+    async fn unregistered_tool_driver_fails_without_stub() {
+        let (repos, gateway) = setup_gateway(IntegrationConfig::default()).await;
+        repos
+            .tools
+            .upsert(ToolDefinition {
+                id: "custom_no_driver".into(),
+                name: "Custom No Driver".into(),
+                description: None,
+                risk_level: RiskLevel::R0,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+        repos
+            .agents
+            .set_permission("agent_coo", "custom_no_driver", PermissionLevel::L1)
+            .await
+            .unwrap();
+
+        let res = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "custom_no_driver",
+                serde_json::json!({}),
+                false,
+            )
+            .await;
+
+        assert_eq!(res.status, ToolExecutionStatus::Failed);
+        assert!(
+            res.message
+                .as_deref()
+                .unwrap_or("")
+                .contains("No native driver registered"),
+            "unexpected message: {:?}",
+            res.message
+        );
+
+        let logs = repos.audits.list(Some("agent_coo"), None, 10).await.unwrap();
+        assert!(
+            logs.iter()
+                .any(|log| log.action == "FAILED" && log.tool_id.as_deref() == Some("custom_no_driver")),
+            "expected FAILED audit log for custom_no_driver, got: {logs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_db_read_and_send_email_execute_real_drivers() {
+        let (repos, gateway) = setup_gateway(IntegrationConfig::default()).await;
+        repos
+            .tools
+            .upsert(ToolDefinition {
+                id: "tool_db_read".into(),
+                name: "System DB Read".into(),
+                description: None,
+                risk_level: RiskLevel::R1,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+        repos
+            .agents
+            .set_permission("agent_coo", "tool_db_read", PermissionLevel::L2)
+            .await
+            .unwrap();
+
+        repos
+            .tools
+            .upsert(ToolDefinition {
+                id: "tool_send_email".into(),
+                name: "Send Email".into(),
+                description: None,
+                risk_level: RiskLevel::R2,
+                requires_approval: false,
+            })
+            .await
+            .unwrap();
+        repos
+            .agents
+            .set_permission("agent_coo", "tool_send_email", PermissionLevel::L3)
+            .await
+            .unwrap();
+
+        let db_res = gateway
+            .execute_tool("agent_coo", None, "tool_db_read", serde_json::json!({}), false)
+            .await;
+        assert_eq!(db_res.status, ToolExecutionStatus::Success);
+        let db_data = db_res.data.expect("db_read data");
+        assert!(
+            db_data["agentCount"].as_u64().unwrap_or(0) >= 1,
+            "expected agentCount >= 1, got {db_data}"
+        );
+
+        let email_ok = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "tool_send_email",
+                serde_json::json!({
+                    "to": "founder@company.local",
+                    "subject": "Status Update",
+                    "body": "Everything is running."
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(email_ok.status, ToolExecutionStatus::Success);
+        let email_data = email_ok.data.expect("email data");
+        assert_eq!(email_data["mode"], "simulated_success");
+
+        let email_bad = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "tool_send_email",
+                serde_json::json!({
+                    "to": "invalid-email",
+                    "subject": "Status Update",
+                    "body": "Should fail."
+                }),
+                false,
+            )
+            .await;
+        assert_eq!(email_bad.status, ToolExecutionStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn external_db_returns_unconfigured_error_instead_of_stub() {
+        let (repos, gateway) = setup_gateway(IntegrationConfig::default()).await;
+        repos
+            .agents
+            .set_permission("agent_coo", "read_external_db", PermissionLevel::L2)
+            .await
+            .unwrap();
+
+        let res = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "read_external_db",
+                serde_json::json!({ "query": "SELECT 1" }),
+                false,
+            )
+            .await;
+
+        assert_eq!(res.status, ToolExecutionStatus::Failed);
+        assert!(
+            res.message
+                .as_deref()
+                .unwrap_or("")
+                .contains("not configured yet"),
+            "unexpected message: {:?}",
+            res.message
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_report_writes_file_to_exports_dir() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("opc_test_exports_{}", Uuid::new_v4()));
+        let cfg = IntegrationConfig {
+            exports_dir: temp_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let (_repos, gateway) = setup_gateway(cfg).await;
+
+        let res = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "generate_report",
+                serde_json::json!({
+                    "filename": "daily_summary.md",
+                    "title": "Daily Summary",
+                    "content": "# Report\n\nAll good.\n"
+                }),
+                false,
+            )
+            .await;
+
+        assert_eq!(res.status, ToolExecutionStatus::Success);
+        let data = res.data.expect("generate_report data");
+        assert_eq!(data["generated"], true);
+        assert_eq!(data["filename"], "daily_summary.md");
+
+        let report_path = temp_dir.join("daily_summary.md");
+        assert!(report_path.exists(), "expected report file at {report_path:?}");
+        let contents = std::fs::read_to_string(&report_path).unwrap();
+        assert_eq!(contents, "# Report\n\nAll good.\n");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn tool_bank_transfer_validates_amount_and_recipient() {
+        let (repos, gateway) = setup_gateway(IntegrationConfig::default()).await;
+        repos
+            .tools
+            .upsert(ToolDefinition {
+                id: "tool_bank_transfer".into(),
+                name: "Bank Transfer".into(),
+                description: None,
+                risk_level: RiskLevel::R4,
+                requires_approval: true,
+            })
+            .await
+            .unwrap();
+        repos
+            .agents
+            .set_permission("agent_coo", "tool_bank_transfer", PermissionLevel::L5)
+            .await
+            .unwrap();
+
+        for bad_amount in [serde_json::json!(0), serde_json::json!(-500)] {
+            let res = gateway
+                .execute_tool(
+                    "agent_coo",
+                    None,
+                    "tool_bank_transfer",
+                    serde_json::json!({
+                        "amount": bad_amount,
+                        "recipient": "Vendor A"
+                    }),
+                    true,
+                )
+                .await;
+            assert_eq!(res.status, ToolExecutionStatus::Failed);
+        }
+
+        for bad_params in [
+            serde_json::json!({ "amount": 500000 }),
+            serde_json::json!({ "amount": 500000, "recipient": "   " }),
+        ] {
+            let res = gateway
+                .execute_tool("agent_coo", None, "tool_bank_transfer", bad_params, true)
+                .await;
+            assert_eq!(res.status, ToolExecutionStatus::Failed);
+        }
+
+        let ok_res = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "tool_bank_transfer",
+                serde_json::json!({
+                    "amount": 500000,
+                    "recipient": "Vendor A"
+                }),
+                true,
+            )
+            .await;
+        assert_eq!(ok_res.status, ToolExecutionStatus::Success);
+        let data = ok_res.data.expect("bank transfer data");
+        assert_eq!(data["transferred"], true);
+        assert_eq!(data["amount"], 500000.0);
+        assert_eq!(data["recipient"], "Vendor A");
+    }
+
+    #[tokio::test]
+    async fn live_external_db_executor_fails_clearly_when_unconfigured() {
+        let repos = opc_db::connect("sqlite", "sqlite::memory:")
+            .await
+            .expect("connect in-memory sqlite");
+        opc_db::seed_defaults(&repos).await.expect("seed defaults");
+        let (events, _) = broadcast::channel(64);
+        let gateway = ToolGateway::new(
+            repos.clone(),
+            events,
+            opc_integrations::Notifier::new(opc_integrations::IntegrationConfig::default()),
+        );
+        let cfg_lock = Arc::new(tokio::sync::RwLock::new(None));
+        let ext = Arc::new(crate::drivers::LiveExternalDbExecutor::new(
+            cfg_lock,
+            repos.clone(),
+        ));
+        gateway.register_default_drivers_with_external_db(ext).await;
+        repos
+            .agents
+            .set_permission("agent_coo", "read_external_db", PermissionLevel::L2)
+            .await
+            .unwrap();
+
+        let res = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "read_external_db",
+                serde_json::json!({ "table": "tbl_Rooms" }),
+                false,
+            )
+            .await;
+        assert_eq!(res.status, ToolExecutionStatus::Failed);
+        assert!(res
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("chưa được cấu hình"));
+    }
+
+    #[tokio::test]
+    async fn live_external_db_executor_enforces_hotel_whitelist_before_connecting() {
+        let repos = opc_db::connect("sqlite", "sqlite::memory:")
+            .await
+            .expect("connect in-memory sqlite");
+        opc_db::seed_defaults(&repos).await.expect("seed defaults");
+        for (id, risk) in [
+            ("tool_hotel_dbs_read", RiskLevel::R1),
+            ("tool_hotel_dbs_write", RiskLevel::R3),
+        ] {
+            repos
+                .tools
+                .upsert(opc_types::ToolDefinition {
+                    id: id.into(),
+                    name: id.into(),
+                    description: None,
+                    risk_level: risk,
+                    requires_approval: risk >= RiskLevel::R3,
+                })
+                .await
+                .unwrap();
+        }
+        repos
+            .agents
+            .set_permission("agent_coo", "tool_hotel_dbs_read", PermissionLevel::L2)
+            .await
+            .unwrap();
+        repos
+            .agents
+            .set_permission("agent_coo", "tool_hotel_dbs_write", PermissionLevel::L5)
+            .await
+            .unwrap();
+
+        let (events, _) = broadcast::channel(64);
+        let gateway = ToolGateway::new(
+            repos.clone(),
+            events,
+            opc_integrations::Notifier::new(opc_integrations::IntegrationConfig::default()),
+        );
+        let dummy_cfg = opc_types::ExternalDbConfig {
+            engine: opc_types::ExternalDbEngine::Sqlserver,
+            host: "192.0.2.1".into(),
+            port: 1433,
+            database: "hotel_dbs".into(),
+            user: "sa".into(),
+            password: Some("pw".into()),
+            password_masked: None,
+            encrypt: false,
+            trust_server_certificate: true,
+            is_configured: Some(true),
+        };
+        let cfg_lock = Arc::new(tokio::sync::RwLock::new(Some(dummy_cfg)));
+        let ext = Arc::new(crate::drivers::LiveExternalDbExecutor::new(
+            cfg_lock,
+            repos.clone(),
+        ));
+        gateway.register_default_drivers_with_external_db(ext).await;
+
+        let bad_table = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "tool_hotel_dbs_read",
+                serde_json::json!({ "table": "secret_non_whitelisted_table" }),
+                false,
+            )
+            .await;
+        assert_eq!(bad_table.status, ToolExecutionStatus::Failed);
+        assert!(bad_table
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("whitelist"));
+
+        let readonly_write = gateway
+            .execute_tool(
+                "agent_coo",
+                None,
+                "tool_hotel_dbs_write",
+                serde_json::json!({
+                    "table": "tbl_Rooms",
+                    "operation": "insert",
+                    "data": { "RoomNo": "101" }
+                }),
+                true,
+            )
+            .await;
+        assert_eq!(readonly_write.status, ToolExecutionStatus::Failed);
+        assert!(readonly_write
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("không được phép"));
     }
 }

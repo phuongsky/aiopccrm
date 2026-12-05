@@ -7,7 +7,7 @@ use opc_types::{
     DecisionStatus, Department, KnowledgeDocument, PermissionLevel, RiskLevel, SystemLookup, Task,
     TaskStatus, ToolDefinition,
 };
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, Row, SqlitePool};
 
 use crate::error::{DbError, DbResult};
 use crate::repos::*;
@@ -31,6 +31,42 @@ impl SqliteStore {
                 continue;
             }
             sqlx::query(trimmed).execute(&self.pool).await?;
+        }
+        self.self_heal().await?;
+        Ok(())
+    }
+
+    /// Idempotently repairs legacy SQLite tables by adding columns introduced in
+    /// newer schema revisions (matching Node's startup `selfHealDb`).
+    pub async fn self_heal(&self) -> DbResult<()> {
+        const EXPECTED_COLUMNS: &[(&str, &str, &str)] = &[
+            ("company_settings", "logo_url", "TEXT"),
+            ("company_settings", "tax_code", "TEXT"),
+            ("company_settings", "address", "TEXT"),
+            ("company_settings", "contact_email", "TEXT"),
+            ("company_settings", "contact_phone", "TEXT"),
+            ("company_settings", "updated_at", "TEXT"),
+            ("decision_packages", "priority", "TEXT DEFAULT 'normal'"),
+            ("decision_packages", "risk_level", "TEXT DEFAULT 'low'"),
+            ("decision_packages", "estimated_cost_usd", "REAL DEFAULT 0"),
+            ("founders", "role", "TEXT NOT NULL DEFAULT 'founder'"),
+        ];
+
+        for &(table, column, col_def) in EXPECTED_COLUMNS {
+            let pragma_sql = format!("PRAGMA table_info({table})");
+            let rows = sqlx::query(&pragma_sql).fetch_all(&self.pool).await?;
+            if rows.is_empty() {
+                continue;
+            }
+            let has_col = rows.iter().any(|row| {
+                row.try_get::<String, _>("name")
+                    .map(|n| n.eq_ignore_ascii_case(column))
+                    .unwrap_or(false)
+            });
+            if !has_col {
+                let alter_sql = format!("ALTER TABLE {table} ADD COLUMN {column} {col_def}");
+                sqlx::query(&alter_sql).execute(&self.pool).await?;
+            }
         }
         Ok(())
     }
@@ -1355,5 +1391,71 @@ impl LookupRepo for SqliteStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn sqlite_self_heal_adds_missing_legacy_columns() {
+        let pool = SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        // Simulate legacy tables created without newer optional columns.
+        sqlx::query(
+            "CREATE TABLE company_settings (id TEXT PRIMARY KEY, monthly_budget_cap_usd REAL NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE founders (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE decision_packages (id TEXT PRIMARY KEY, title TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = SqliteStore::new(pool.clone());
+        store.self_heal().await.unwrap();
+        // Calling twice must be idempotent.
+        store.self_heal().await.unwrap();
+
+        let cs_cols = sqlx::query("PRAGMA table_info(company_settings)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect::<Vec<_>>();
+        assert!(cs_cols.contains(&"logo_url".to_string()));
+        assert!(cs_cols.contains(&"tax_code".to_string()));
+        assert!(cs_cols.contains(&"updated_at".to_string()));
+
+        let founder_cols = sqlx::query("PRAGMA table_info(founders)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect::<Vec<_>>();
+        assert!(founder_cols.contains(&"role".to_string()));
+
+        let dp_cols = sqlx::query("PRAGMA table_info(decision_packages)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect::<Vec<_>>();
+        assert!(dp_cols.contains(&"priority".to_string()));
+        assert!(dp_cols.contains(&"risk_level".to_string()));
+        assert!(dp_cols.contains(&"estimated_cost_usd".to_string()));
     }
 }

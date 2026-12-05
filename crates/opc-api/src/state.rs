@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use opc_core::{default_rbac_matrix, ToolGateway};
+use opc_core::{default_rbac_matrix, LiveExternalDbExecutor, ToolGateway};
 use opc_db::Repositories;
 use opc_integrations::Notifier;
 use opc_llm::LlmConfig;
@@ -10,6 +10,20 @@ use reqwest::Client;
 use tokio::sync::{broadcast, RwLock};
 
 use crate::config::AppConfig;
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZaloSessionRecord {
+    pub session_id: String,
+    pub connected: bool,
+    pub authenticated: bool,
+    pub founder_id: Option<String>,
+    pub founder_email: Option<String>,
+    pub zalo_user_id: Option<String>,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub updated_at: String,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -23,6 +37,7 @@ pub struct AppState {
     pub rbac_matrix: Arc<RwLock<serde_json::Value>>,
     pub external_db: Arc<RwLock<Option<ExternalDbConfig>>>,
     pub auth_channels: Arc<RwLock<serde_json::Value>>,
+    pub zalo_session: Arc<RwLock<Option<ZaloSessionRecord>>>,
     pub cockpit_nav: Arc<RwLock<serde_json::Value>>,
     pub system_logs: Arc<RwLock<VecDeque<SystemLogEntry>>>,
     pub http_client: Client,
@@ -32,12 +47,23 @@ impl AppState {
     pub async fn new(config: AppConfig, repos: Repositories) -> Self {
         let (events, _) = broadcast::channel(512);
         let notifier = Notifier::new(config.integrations.clone());
+        let external_db = Arc::new(RwLock::new(config.external_db.clone()));
         let gateway = Arc::new(ToolGateway::new(
             repos.clone(),
             events.clone(),
             notifier.clone(),
         ));
-        gateway.register_default_drivers().await;
+        let ext_executor = Arc::new(LiveExternalDbExecutor::new(
+            external_db.clone(),
+            repos.clone(),
+        ));
+        gateway
+            .register_default_drivers_with_external_db(ext_executor)
+            .await;
+
+        let google_client_id = config.google_client_id.clone().unwrap_or_default();
+        let google_login_enabled = config.google_login_enabled;
+        let zalo_login_enabled = config.zalo_login_enabled;
 
         // Sync LLM config from DB if present
         let mut llm_cfg = config.llm.clone();
@@ -77,12 +103,14 @@ impl AppState {
             notifier,
             notification_prefs: Arc::new(RwLock::new(NotificationPreferences::default())),
             rbac_matrix: Arc::new(RwLock::new(default_rbac_matrix())),
-            external_db: Arc::new(RwLock::new(None)),
+            external_db,
             auth_channels: Arc::new(RwLock::new(serde_json::json!({
                 "password": true,
-                "google": false,
-                "zaloQr": false
+                "google": google_login_enabled,
+                "zaloQr": zalo_login_enabled,
+                "googleClientId": google_client_id
             }))),
+            zalo_session: Arc::new(RwLock::new(None)),
             cockpit_nav: Arc::new(RwLock::new(serde_json::json!({
                 "items": ["cockpit", "agents", "decisions", "knowledge", "audit", "settings"]
             }))),

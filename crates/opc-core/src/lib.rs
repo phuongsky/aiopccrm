@@ -6,7 +6,11 @@
 
 pub mod auth;
 pub mod commands;
+pub mod drivers;
 pub mod governance;
+pub mod inbound;
+pub mod reasoner;
+pub mod scheduler;
 pub mod worker;
 
 pub use auth::{
@@ -16,7 +20,8 @@ pub use auth::{
 pub use commands::{
     execute_founder_command, parse_founder_command, CommandExecutionResult, ParsedCommand,
 };
-pub use governance::{
-    has_sufficient_permission, required_permission_for_risk, ToolDriver, ToolGateway,
-};
+pub use drivers::{DriverContext, LiveExternalDbExecutor, ToolDriver};
+pub use governance::{has_sufficient_permission, required_permission_for_risk, ToolGateway};
+pub use inbound::{spawn_telegram_inbound, spawn_zalo_bot_inbound, InboundContext};
+pub use scheduler::{generate_weekly_report_text, spawn_scheduler, SchedulerContext};
 pub use worker::{spawn_agent_worker, WorkerContext};

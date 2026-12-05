@@ -1,35 +1,14 @@
 # Route Parity Report (Node.js vs Rust)
 
 - Node routes: 125
-- Rust routes: 104
-- Matched: 103
-- Only in Node (backlog to port): 22
+- Rust routes: 126
+- Matched: 125
+- Only in Node (backlog to port): 0
 - Only in Rust: 1
 
 ## Only in Node (cần port hoặc xác nhận bỏ)
 
-- `GET /api/auth/logout`
-- `GET /api/auth/webhook`
-- `GET /api/auth/zalo/logout`
-- `GET /api/auth/zalo/webhook`
-- `GET /api/zalo/logout`
-- `GET /api/zalo/webhook`
-- `GET /api/zalo/zalo/logout`
-- `GET /api/zalo/zalo/webhook`
-- `POST /api/auth/google`
-- `POST /api/auth/logout`
-- `POST /api/auth/manual-login`
-- `POST /api/auth/webhook`
-- `POST /api/auth/zalo/logout`
-- `POST /api/auth/zalo/manual-login`
-- `POST /api/auth/zalo/webhook`
-- `POST /api/zalo/google`
-- `POST /api/zalo/logout`
-- `POST /api/zalo/manual-login`
-- `POST /api/zalo/webhook`
-- `POST /api/zalo/zalo/logout`
-- `POST /api/zalo/zalo/manual-login`
-- `POST /api/zalo/zalo/webhook`
+_Không còn route nào thiếu ở Rust._
 
 ## Only in Rust
 
@@ -51,10 +30,14 @@
 - `GET /api/audit-logs`
 - `GET /api/auth/check-session`
 - `GET /api/auth/config`
+- `GET /api/auth/logout`
 - `GET /api/auth/me`
 - `GET /api/auth/status`
+- `GET /api/auth/webhook`
 - `GET /api/auth/zalo/check-session`
+- `GET /api/auth/zalo/logout`
 - `GET /api/auth/zalo/status`
+- `GET /api/auth/zalo/webhook`
 - `GET /api/decisions`
 - `GET /api/departments`
 - `GET /api/knowledge`
@@ -79,10 +62,14 @@
 - `GET /api/tools/{id}`
 - `GET /api/zalo/check-session`
 - `GET /api/zalo/config`
+- `GET /api/zalo/logout`
 - `GET /api/zalo/me`
 - `GET /api/zalo/status`
+- `GET /api/zalo/webhook`
 - `GET /api/zalo/zalo/check-session`
+- `GET /api/zalo/zalo/logout`
 - `GET /api/zalo/zalo/status`
+- `GET /api/zalo/zalo/webhook`
 - `GET /health`
 - `PATCH /api/agents/{id}`
 - `PATCH /api/agents/{id}/budget`
@@ -95,9 +82,16 @@
 - `POST /api/agents/{id}/rehire`
 - `POST /api/agents/{id}/reset-cost`
 - `POST /api/auth/enable-2fa`
+- `POST /api/auth/google`
 - `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `POST /api/auth/manual-login`
 - `POST /api/auth/setup-2fa`
 - `POST /api/auth/verify-2fa`
+- `POST /api/auth/webhook`
+- `POST /api/auth/zalo/logout`
+- `POST /api/auth/zalo/manual-login`
+- `POST /api/auth/zalo/webhook`
 - `POST /api/commands`
 - `POST /api/decisions/{id}/approve`
 - `POST /api/decisions/{id}/reject`
@@ -127,9 +121,16 @@
 - `POST /api/tasks/trash/empty`
 - `POST /api/tools`
 - `POST /api/zalo/enable-2fa`
+- `POST /api/zalo/google`
 - `POST /api/zalo/login`
+- `POST /api/zalo/logout`
+- `POST /api/zalo/manual-login`
 - `POST /api/zalo/setup-2fa`
 - `POST /api/zalo/verify-2fa`
+- `POST /api/zalo/webhook`
+- `POST /api/zalo/zalo/logout`
+- `POST /api/zalo/zalo/manual-login`
+- `POST /api/zalo/zalo/webhook`
 - `PUT /api/notifications/preferences`
 - `PUT /api/settings`
 - `PUT /api/settings/accounts/{id}`

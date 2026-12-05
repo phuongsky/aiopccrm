@@ -4,7 +4,10 @@ use clap::{Parser, Subcommand};
 use opc_api::config::AppConfig;
 use opc_api::state::AppState;
 use opc_api::build_router;
-use opc_core::{spawn_agent_worker, WorkerContext};
+use opc_core::{
+    spawn_agent_worker, spawn_scheduler, spawn_telegram_inbound, spawn_zalo_bot_inbound,
+    InboundContext, SchedulerContext, WorkerContext,
+};
 use opc_db::{bootstrap_founder, connect, seed_defaults};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -81,6 +84,32 @@ async fn main() -> anyhow::Result<()> {
                 },
                 cancel.clone(),
             );
+
+            spawn_scheduler(
+                SchedulerContext {
+                    repos: repos.clone(),
+                    events: state.events.clone(),
+                    notifier: state.notifier.clone(),
+                    notification_prefs: state.notification_prefs.clone(),
+                    blocked_task_alert_minutes: config.blocked_task_alert_minutes,
+                    sla_task_running_minutes: config.sla_task_running_minutes,
+                    sla_decision_pending_minutes: config.sla_decision_pending_minutes,
+                },
+                cancel.clone(),
+            );
+
+            let inbound_ctx = InboundContext {
+                repos: repos.clone(),
+                events: state.events.clone(),
+                gateway: state.gateway.clone(),
+                llm_cfg: state.llm_cfg.clone(),
+                notifier: state.notifier.clone(),
+                notification_prefs: state.notification_prefs.clone(),
+                exports_dir: config.exports_dir.clone(),
+                founder_email: founder.email.clone(),
+            };
+            spawn_telegram_inbound(inbound_ctx.clone(), cancel.clone());
+            spawn_zalo_bot_inbound(inbound_ctx, cancel.clone());
 
             let app = build_router(state);
             let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

@@ -60,7 +60,8 @@ export async function generateContent(
   opts: LlmOptions = {},
   overrideConfig?: Partial<DynamicLlmConfig>
 ): Promise<LlmCallResult> {
-  const availableProviders = getAllAvailableProviders(overrideConfig);
+  const allProviders = getAllAvailableProviders(overrideConfig);
+  const availableProviders = opts.singleProviderOnly ? allProviders.slice(0, 1) : allProviders;
 
   if (availableProviders.length === 0) {
     throw new Error(

@@ -3,7 +3,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use opc_db::{NewAuditLog, NewKnowledgeChunk};
-use opc_integrations::chunk_text;
+use opc_integrations::{chunk_text, file_parser::parse_file_base64};
 use opc_llm::{cosine_similarity, extract_json_value, local_embed, resolve_provider};
 use opc_types::{
     Agent, AgentStatus, Department, KnowledgeSearchResult, PermissionLevel, RiskLevel,
@@ -168,7 +168,10 @@ async fn list_knowledge(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ParseFileReq {
+    file_name: Option<String>,
+    file_base64: Option<String>,
     content: Option<String>,
     title: Option<String>,
 }
@@ -176,11 +179,39 @@ struct ParseFileReq {
 async fn parse_file(
     _user: AuthedUser,
     Json(body): Json<ParseFileReq>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "title": body.title.unwrap_or_else(|| "Untitled".into()),
-        "text": body.content.unwrap_or_default()
-    }))
+) -> ApiResult<Json<serde_json::Value>> {
+    if let Some(b64) = body.file_base64.as_deref().filter(|s| !s.trim().is_empty()) {
+        let fname = body
+            .file_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("document.txt");
+        let parsed = parse_file_base64(fname, b64).map_err(ApiError::BadRequest)?;
+        let title = body
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(parsed.title);
+        return Ok(Json(serde_json::json!({
+            "title": title,
+            "text": parsed.text,
+            "fileName": parsed.file_name,
+            "extension": parsed.extension,
+            "charCount": parsed.char_count
+        })));
+    }
+
+    if let Some(content) = body.content {
+        let char_count = content.chars().count();
+        return Ok(Json(serde_json::json!({
+            "title": body.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Untitled".into()),
+            "text": content,
+            "charCount": char_count
+        })));
+    }
+
+    Err(ApiError::BadRequest(
+        "Provide fileBase64 (+ fileName) or content".into(),
+    ))
 }
 
 #[derive(Deserialize)]

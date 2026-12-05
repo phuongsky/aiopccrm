@@ -15,6 +15,8 @@ async fn setup_app() -> (axum::Router, AppState) {
     cfg.jwt_secret = "test-contract-secret".into();
     cfg.founder_email = "founder@test.local".into();
     cfg.founder_password = "Password123!".into();
+    cfg.external_db = None;
+    cfg.datasource_env_path = None;
 
     let repos = connect(&cfg.db_provider, &cfg.database_url).await.unwrap();
     seed_defaults(&repos).await.unwrap();
@@ -661,12 +663,42 @@ async fn contract_knowledge_onboarding_settings_notifications() {
             "port": 5432,
             "database": "testdb",
             "user": "postgres",
+            "password": "super-secret",
             "encrypt": false,
             "trustServerCertificate": true
         })),
     )
     .await;
     assert_eq!(ds_put.status(), StatusCode::OK);
+    let ds_put_json = json_body(ds_put).await;
+    assert!(ds_put_json["config"]["password"].is_null());
+    assert_eq!(ds_put_json["config"]["passwordMasked"], "••••••••");
+
+    let ds_get_after = send_json(&app, "GET", "/api/settings/datasource", Some(&auth), None).await;
+    assert_eq!(ds_get_after.status(), StatusCode::OK);
+    let ds_get_json = json_body(ds_get_after).await;
+    assert!(ds_get_json["password"].is_null());
+    assert_eq!(ds_get_json["passwordMasked"], "••••••••");
+
+    let ds_test_empty = send_json(
+        &app,
+        "POST",
+        "/api/settings/datasource/test",
+        Some(&auth),
+        Some(serde_json::json!({
+            "engine": "sqlserver",
+            "host": "",
+            "port": 1433,
+            "database": "",
+            "user": "",
+            "encrypt": false,
+            "trustServerCertificate": true
+        })),
+    )
+    .await;
+    assert_eq!(ds_test_empty.status(), StatusCode::OK);
+    let ds_test_json = json_body(ds_test_empty).await;
+    assert_eq!(ds_test_json["success"], false);
 
     let auth_ch_get = send_json(&app, "GET", "/api/settings/auth-channels", Some(&auth), None).await;
     assert_eq!(auth_ch_get.status(), StatusCode::OK);
@@ -782,4 +814,128 @@ async fn contract_knowledge_onboarding_settings_notifications() {
 
     let audits = send_json(&app, "GET", "/api/audit-logs", Some(&auth), None).await;
     assert_eq!(audits.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn contract_google_zalo_logout_and_parse_file() {
+    let (app, _state) = setup_app().await;
+    let auth = login_founder(&app).await;
+
+    // Google OAuth validation: missing token -> 400, bogus token -> 401
+    let g_missing = send_json(&app, "POST", "/api/auth/google", None, Some(serde_json::json!({}))).await;
+    assert_eq!(g_missing.status(), StatusCode::BAD_REQUEST);
+
+    let g_bad = send_json(
+        &app,
+        "POST",
+        "/api/auth/google",
+        None,
+        Some(serde_json::json!({ "idToken": "not-a-valid-token" })),
+    )
+    .await;
+    assert_eq!(g_bad.status(), StatusCode::UNAUTHORIZED);
+
+    // Webhook GET/POST & Zalo session lifecycle
+    let wh_get = send_json(
+        &app,
+        "GET",
+        "/api/zalo/webhook?challenge=ping123",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(wh_get.status(), StatusCode::OK);
+    let wh_get_json = json_body(wh_get).await;
+    assert_eq!(wh_get_json["ok"], true);
+    assert_eq!(wh_get_json["challenge"], "ping123");
+
+    let wh_post = send_json(
+        &app,
+        "POST",
+        "/api/zalo/webhook",
+        None,
+        Some(serde_json::json!({
+            "event": "qr_scanned",
+            "sessionId": "sess-zalo-1",
+            "zaloUserId": "z-1001",
+            "displayName": "Founder Zalo"
+        })),
+    )
+    .await;
+    assert_eq!(wh_post.status(), StatusCode::OK);
+    let wh_post_json = json_body(wh_post).await;
+    assert_eq!(wh_post_json["received"], true);
+    assert_eq!(wh_post_json["session"]["authenticated"], true);
+
+    let check_sess = send_json(
+        &app,
+        "GET",
+        "/api/zalo/check-session?sessionId=sess-zalo-1",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(check_sess.status(), StatusCode::OK);
+    let check_sess_json = json_body(check_sess).await;
+    assert_eq!(check_sess_json["authenticated"], true);
+    assert!(check_sess_json["token"].as_str().is_some());
+
+    // Logout clears active Zalo session
+    let logout_resp = send_json(&app, "POST", "/api/auth/logout", None, None).await;
+    assert_eq!(logout_resp.status(), StatusCode::OK);
+    let logout_json = json_body(logout_resp).await;
+    assert_eq!(logout_json["loggedOut"], true);
+
+    let check_after_logout = send_json(&app, "GET", "/api/zalo/check-session", None, None).await;
+    assert_eq!(check_after_logout.status(), StatusCode::OK);
+    assert_eq!(json_body(check_after_logout).await["authenticated"], false);
+
+    // Manual Zalo login issues JWT & sets authenticated session
+    let manual_resp = send_json(
+        &app,
+        "POST",
+        "/api/zalo/manual-login",
+        None,
+        Some(serde_json::json!({
+            "sessionId": "manual-1",
+            "zaloUserId": "z-manual",
+            "displayName": "Manual Founder",
+            "email": "founder@test.local"
+        })),
+    )
+    .await;
+    assert_eq!(manual_resp.status(), StatusCode::OK);
+    let manual_json = json_body(manual_resp).await;
+    assert_eq!(manual_json["authenticated"], true);
+    assert_eq!(manual_json["provider"], "zalo");
+    assert!(manual_json["token"].as_str().is_some());
+
+    // Knowledge parse-file: real base64 parsing + 400 on empty payload
+    // Base64 of "# Playbook\nGrow ARR" -> "IyBQbGF5Ym9vawpHcm93IEFSUg=="
+    let parse_b64 = send_json(
+        &app,
+        "POST",
+        "/api/knowledge/parse-file",
+        Some(&auth),
+        Some(serde_json::json!({
+            "fileName": "growth-playbook.md",
+            "fileBase64": "IyBQbGF5Ym9vawpHcm93IEFSUg=="
+        })),
+    )
+    .await;
+    assert_eq!(parse_b64.status(), StatusCode::OK);
+    let parse_json = json_body(parse_b64).await;
+    assert_eq!(parse_json["title"], "growth-playbook");
+    assert_eq!(parse_json["extension"], "md");
+    assert_eq!(parse_json["text"], "# Playbook\nGrow ARR");
+
+    let parse_empty = send_json(
+        &app,
+        "POST",
+        "/api/knowledge/parse-file",
+        Some(&auth),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(parse_empty.status(), StatusCode::BAD_REQUEST);
 }

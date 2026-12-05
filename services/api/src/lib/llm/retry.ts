@@ -103,6 +103,31 @@ export function getStatusFallbackMessage(status?: number): string {
  * Đặc biệt xử lý các phản hồi trả về HTML (Cloudflare 524, Nginx 502/504, Apache, IIS)
  * hoặc JSON lỗi lồng nhau, đảm bảo KHÔNG BAO GIỜ để rò rỉ mã HTML thô vào log/giao diện người dùng.
  */
+function extractNestedJsonError(text: string, depth: number = 0): string | null {
+  if (depth > 3) return null;
+  const trimmed = text.trim();
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+
+  try {
+    const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)) as any;
+    const extracted =
+      parsed?.error?.message ??
+      parsed?.error?.detail ??
+      (typeof parsed?.error === "string" ? parsed.error : null) ??
+      parsed?.message ??
+      parsed?.detail;
+    if (typeof extracted === "string" && extracted.trim()) {
+      const deeper = extractNestedJsonError(extracted, depth + 1);
+      return deeper || stripHtmlAndClean(extracted);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function sanitizeApiErrorMessage(rawText?: string | null, status?: number): string {
   if (!rawText || !rawText.trim()) {
     return getStatusFallbackMessage(status);
@@ -110,22 +135,10 @@ export function sanitizeApiErrorMessage(rawText?: string | null, status?: number
 
   const trimmed = rawText.trim();
 
-  // 1. Nếu là JSON, trích xuất message rõ ràng
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-    try {
-      const parsed = JSON.parse(trimmed) as any;
-      const extracted =
-        parsed?.error?.message ??
-        parsed?.error?.detail ??
-        (typeof parsed?.error === "string" ? parsed.error : null) ??
-        parsed?.message ??
-        parsed?.detail;
-      if (typeof extracted === "string" && extracted.trim()) {
-        return stripHtmlAndClean(extracted);
-      }
-    } catch {
-      // Bỏ qua lỗi parse JSON, tiếp tục xử lý bên dưới
-    }
+  // 1. Nếu là JSON (hoặc có prefix dạng "Provider error (500): {...}"), bóc tách message lồng nhau
+  const jsonExtracted = extractNestedJsonError(trimmed);
+  if (jsonExtracted) {
+    return jsonExtracted;
   }
 
   // 2. Nếu nội dung chứa HTML (ví dụ Cloudflare 524, 502 Bad Gateway...)

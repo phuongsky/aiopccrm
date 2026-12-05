@@ -250,7 +250,69 @@ async fn get_agent(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Agent {id}")))?;
     let permissions = state.repos.agents.list_permissions(&id).await?;
-    Ok(Json(serde_json::json!({ "agent": agent, "permissions": permissions })))
+    let tools = state.repos.tools.list().await?;
+    let tool_map: std::collections::HashMap<String, _> =
+        tools.into_iter().map(|t| (t.id.clone(), t)).collect();
+    let enriched_permissions: Vec<serde_json::Value> = permissions
+        .into_iter()
+        .map(|p| {
+            let tool_val = match tool_map.get(&p.tool_id) {
+                Some(t) => serde_json::to_value(t).unwrap_or_default(),
+                None => serde_json::json!({
+                    "id": p.tool_id,
+                    "name": p.tool_id,
+                    "description": null,
+                    "riskLevel": "R1",
+                    "requiresApproval": false
+                }),
+            };
+            serde_json::json!({
+                "agentId": p.agent_id,
+                "toolId": p.tool_id,
+                "permissionLevel": p.permission_level,
+                "tool": tool_val
+            })
+        })
+        .collect();
+    let tasks = state.repos.tasks.list_by_agent(&id).await?;
+    let audits = state.repos.audits.list(Some(&id), None, 5000).await?;
+    let departments = state.repos.departments.list().await?;
+
+    let mut tasks_by_status: std::collections::HashMap<&'static str, i64> =
+        std::collections::HashMap::new();
+    for t in &tasks {
+        *tasks_by_status.entry(t.status.as_str()).or_insert(0) += 1;
+    }
+
+    let mut audit_by_action: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::new();
+    for a in &audits {
+        *audit_by_action.entry(a.action.clone()).or_insert(0) += 1;
+    }
+
+    let department = agent
+        .department_id
+        .as_deref()
+        .and_then(|did| departments.into_iter().find(|d| d.id == did));
+
+    let mut obj = match serde_json::to_value(&agent) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    obj.insert("department".to_string(), serde_json::to_value(department).unwrap_or(serde_json::Value::Null));
+    obj.insert("toolPermissions".to_string(), serde_json::Value::Array(enriched_permissions));
+    obj.insert("canView".to_string(), serde_json::Value::Bool(true));
+    obj.insert("canControl".to_string(), serde_json::Value::Bool(true));
+    obj.insert(
+        "stats".to_string(),
+        serde_json::json!({
+            "tasksByStatus": tasks_by_status,
+            "auditByAction": audit_by_action,
+            "totalAuditEntries": audits.len(),
+        }),
+    );
+
+    Ok(Json(serde_json::Value::Object(obj)))
 }
 
 #[derive(Deserialize)]

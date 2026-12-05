@@ -16,6 +16,69 @@ function buildEndpointUrl(baseUrl: string): string {
   return `${trimmed}/v1/chat/completions`;
 }
 
+function buildModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) {
+    return trimmed.replace(/\/chat\/completions$/, "/models");
+  }
+  if (trimmed.endsWith("/v1")) {
+    return `${trimmed}/models`;
+  }
+  return `${trimmed}/v1/models`;
+}
+
+/**
+ * Truy vấn danh sách model khả dụng từ Custom / Local OpenAI-compatible server (/v1/models).
+ * Trả về mảng rỗng nếu server không hỗ trợ hoặc timeout.
+ */
+export async function fetchCustomLlmModels(
+  baseUrl: string,
+  apiKey?: string,
+  timeoutMs: number = 4000
+): Promise<string[]> {
+  if (!baseUrl?.trim()) return [];
+  const url = buildModelsUrl(baseUrl);
+  const headers: Record<string, string> = {
+    accept: "application/json",
+  };
+  if (apiKey?.trim()) {
+    headers["authorization"] = `Bearer ${apiKey.trim()}`;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      data?: Array<{ id?: string }>;
+      models?: Array<{ id?: string; name?: string; model?: string }>;
+    };
+
+    const ids: string[] = [];
+    if (Array.isArray(json.data)) {
+      for (const item of json.data) {
+        if (typeof item?.id === "string" && item.id.trim()) {
+          ids.push(item.id.trim());
+        }
+      }
+    }
+    if (Array.isArray(json.models)) {
+      for (const item of json.models) {
+        const name = item?.id || item?.name || item?.model;
+        if (typeof name === "string" && name.trim()) {
+          ids.push(name.trim());
+        }
+      }
+    }
+    return Array.from(new Set(ids));
+  } catch {
+    return [];
+  }
+}
+
 export async function callCustomLlm(
   systemPrompt: string,
   userPrompt: string,

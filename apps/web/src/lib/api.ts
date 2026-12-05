@@ -131,8 +131,17 @@ async function handleResponse(res: Response) {
     throw new Error("Unauthorized");
   }
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `HTTP ${res.status}`);
+    const rawText = await res.text().catch(() => "");
+    let message = `HTTP ${res.status}`;
+    if (rawText) {
+      try {
+        const body = JSON.parse(rawText);
+        message = body.error || body.message || message;
+      } catch {
+        message = rawText.trim() || message;
+      }
+    }
+    throw new Error(message);
   }
   return res.json();
 }
@@ -668,7 +677,8 @@ export async function createTool(data: {
     headers: authHeaders(),
     body: JSON.stringify(data),
   });
-  return handleResponse(res);
+  const payload = await handleResponse(res);
+  return payload?.tool ?? payload;
 }
 
 export async function updateTool(
@@ -680,7 +690,8 @@ export async function updateTool(
     headers: authHeaders(),
     body: JSON.stringify(data),
   });
-  return handleResponse(res);
+  const payload = await handleResponse(res);
+  return payload?.tool ?? payload;
 }
 
 export async function deleteTool(id: string) {
@@ -855,6 +866,18 @@ export async function resetLlmSettings(): Promise<{ status: string; message: str
   return handleResponse(res);
 }
 
+export async function fetchCustomLlmModels(data: {
+  customLlmUrl?: string;
+  customLlmApiKey?: string;
+}): Promise<{ baseUrl: string; models: string[] }> {
+  const res = await fetch(`${API_BASE}/api/settings/custom-llm-models`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(data),
+  });
+  return handleResponse(res);
+}
+
 export async function testLlmConnection(data: {
   provider?: string;
   model?: string;
@@ -868,6 +891,16 @@ export async function testLlmConnection(data: {
     headers: authHeaders(),
     body: JSON.stringify(data),
   });
+  if (res.status === 400) {
+    return (await res.json()) as {
+      success: boolean;
+      latencyMs: number;
+      provider?: string;
+      modelUsed?: string;
+      error?: string;
+      availableModels?: string[];
+    };
+  }
   return handleResponse(res) as Promise<{
     success: boolean;
     latencyMs: number;
@@ -876,6 +909,8 @@ export async function testLlmConnection(data: {
     reply?: string;
     tokensUsed?: number;
     costUsd?: number;
+    error?: string;
+    availableModels?: string[];
   }>;
 }
 

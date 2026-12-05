@@ -31,6 +31,8 @@ export interface LlmOptions {
    * nên người gọi phải tự dặn JSON trong system prompt (đang làm vậy).
    */
   jsonMode?: boolean;
+  /** Chỉ thử đúng primary provider (không failover sang provider khác — dùng cho Test Connection). */
+  singleProviderOnly?: boolean;
 }
 
 /** Kết quả đã resolve: gọi provider nào, model nào, bằng key nào, endpoint nào. */

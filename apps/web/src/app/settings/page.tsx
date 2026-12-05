@@ -70,6 +70,7 @@ import {
   updateLlmSettings,
   resetLlmSettings,
   testLlmConnection,
+  fetchCustomLlmModels,
   sendChannelFarewell,
   fetchSystemLookups,
   upsertSystemLookup,
@@ -187,6 +188,8 @@ export default function SettingsPage() {
   const [savingLlm, setSavingLlm] = useState(false);
   const [resettingLlm, setResettingLlm] = useState(false);
   const [testingLlm, setTestingLlm] = useState(false);
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [loadingCustomModels, setLoadingCustomModels] = useState(false);
   const [llmMessage, setLlmMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [testResult, setTestResult] = useState<{
     success: boolean;
@@ -197,6 +200,7 @@ export default function SettingsPage() {
     tokensUsed?: number;
     costUsd?: number;
     error?: string;
+    availableModels?: string[];
   } | null>(null);
 
   // Notification State
@@ -292,7 +296,7 @@ export default function SettingsPage() {
   const [resettingLookups, setResettingLookups] = useState(false);
 
   // External Database Data Source State
-  const [extDbConfig, setExtDbConfig] = useState<ExternalDbConfig>({
+  const DEFAULT_EXT_DB_CONFIG: ExternalDbConfig = {
     engine: "sqlserver",
     host: "127.0.0.1",
     port: 1433,
@@ -303,7 +307,8 @@ export default function SettingsPage() {
     encrypt: false,
     trustServerCertificate: true,
     isConfigured: false,
-  });
+  };
+  const [extDbConfig, setExtDbConfig] = useState<ExternalDbConfig>(DEFAULT_EXT_DB_CONFIG);
   const [extDbPasswordInput, setExtDbPasswordInput] = useState("");
   const [showExtDbPassword, setShowExtDbPassword] = useState(false);
   const [testingExtDb, setTestingExtDb] = useState(false);
@@ -775,7 +780,9 @@ export default function SettingsPage() {
         payload.password = extDbPasswordInput.trim();
       }
       const res = await updateExternalDbSettings(payload);
-      setExtDbConfig(res.config);
+      if (res?.config) {
+        setExtDbConfig((prev) => ({ ...DEFAULT_EXT_DB_CONFIG, ...prev, ...res.config }));
+      }
       setExtDbPasswordInput("");
       setExtDbMessage({
         type: "success",
@@ -856,8 +863,8 @@ export default function SettingsPage() {
       if (rbac) {
         setRbacMatrix(rbac);
       }
-      if (extDb) {
-        setExtDbConfig(extDb);
+      if (extDb && typeof extDb === "object") {
+        setExtDbConfig((prev) => ({ ...DEFAULT_EXT_DB_CONFIG, ...prev, ...extDb }));
       }
       if (authChan) {
         setGoogleLoginEnabled(authChan.googleLoginEnabled);
@@ -1029,6 +1036,39 @@ export default function SettingsPage() {
     }
   }
 
+  async function handleFetchCustomModels() {
+    setLoadingCustomModels(true);
+    setLlmMessage(null);
+    try {
+      const res = await fetchCustomLlmModels({
+        customLlmUrl: customLlmUrl.trim() || undefined,
+        customLlmApiKey: customLlmApiKey.trim() || undefined,
+      });
+      setCustomModels(res.models || []);
+      if (res.models?.length > 0) {
+        if (!orchestratorModel.trim()) {
+          setOrchestratorModel(res.models[0]);
+        }
+        setLlmMessage({
+          type: "success",
+          text: `Đã tải ${res.models.length} model từ ${res.baseUrl}`,
+        });
+      } else {
+        setLlmMessage({
+          type: "error",
+          text: `Không tìm thấy model nào tại ${res.baseUrl}/models. Hãy kiểm tra URL hoặc nhập tên model thủ công.`,
+        });
+      }
+    } catch (err: any) {
+      setLlmMessage({
+        type: "error",
+        text: err.message || "Không thể lấy danh sách model từ Custom / Local AI server",
+      });
+    } finally {
+      setLoadingCustomModels(false);
+    }
+  }
+
   async function handleTestLlm() {
     setTestingLlm(true);
     setTestResult(null);
@@ -1047,6 +1087,9 @@ export default function SettingsPage() {
         customLlmApiKey: customLlmApiKey.trim() || undefined,
         temperature,
       });
+      if (res.availableModels && res.availableModels.length > 0) {
+        setCustomModels(res.availableModels);
+      }
       setTestResult(res);
     } catch (err: any) {
       setTestResult({
@@ -3724,10 +3767,10 @@ export default function SettingsPage() {
                     <h2 className="text-base font-semibold text-zinc-100">
                       Cấu hình Database Nguồn Dữ liệu Bên Ngoài (External Data Source)
                     </h2>
-                    {extDbConfig.isConfigured ? (
+                    {extDbConfig?.isConfigured ? (
                       <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400 font-mono flex items-center gap-1.5">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                        Đã cấu hình ({extDbConfig.engine.toUpperCase()})
+                        Đã cấu hình ({(extDbConfig?.engine || "sqlserver").toUpperCase()})
                       </span>
                     ) : (
                       <span className="rounded-full border border-zinc-700 bg-zinc-800/60 px-2.5 py-0.5 text-[11px] font-medium text-zinc-400 font-mono">
@@ -4622,24 +4665,46 @@ export default function SettingsPage() {
                 className="w-full rounded-xl border border-border/80 bg-canvas/90 px-3.5 py-2.5 text-xs text-zinc-100 font-mono placeholder-zinc-600 outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-all"
               />
               {/* Quick model suggestion pills */}
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {(llmProvider === "gemini" || llmProvider === "auto"
                   ? ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"]
                   : llmProvider === "openai"
                     ? ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"]
                     : llmProvider === "anthropic"
                       ? ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
-                      : ["llama3.3", "deepseek-r1", "qwen2.5:14b", "mistral-nemo"]
+                      : customModels.length > 0
+                        ? customModels
+                        : ["llama3.3", "deepseek-r1", "qwen2.5:14b", "mistral-nemo"]
                 ).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setOrchestratorModel(m)}
-                    className="rounded-lg border border-border/60 bg-white/5 px-2 py-0.5 text-[10px] font-mono text-zinc-400 hover:border-accent/40 hover:text-accent transition-colors"
+                    className={`rounded-lg border px-2 py-0.5 text-[10px] font-mono transition-colors cursor-pointer ${
+                      orchestratorModel === m
+                        ? "border-accent bg-accent/15 text-accent"
+                        : "border-border/60 bg-white/5 text-zinc-400 hover:border-accent/40 hover:text-accent"
+                    }`}
                   >
                     {m}
                   </button>
                 ))}
+                {llmProvider === "custom" && (
+                  <button
+                    type="button"
+                    onClick={handleFetchCustomModels}
+                    disabled={loadingCustomModels}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 transition-colors cursor-pointer"
+                    title="Truy vấn /v1/models từ Custom / Local AI server"
+                  >
+                    {loadingCustomModels ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    <span>Tải model từ server</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5089,9 +5154,31 @@ export default function SettingsPage() {
                   </div>
                 )}
                 {testResult.error && (
-                  <p className="text-rose-300/90 leading-relaxed font-mono text-[11px] bg-black/50 p-3 rounded-lg border border-rose-500/20">
-                    {testResult.error}
-                  </p>
+                  <div className="space-y-2">
+                    {testResult.modelUsed && (
+                      <div className="text-[11px] text-zinc-400 font-mono">
+                        Provider: <span className="text-zinc-200">{testResult.provider?.toUpperCase()}</span> • Model đã gửi: <span className="text-amber-300">{testResult.modelUsed}</span>
+                      </div>
+                    )}
+                    <p className="text-rose-300/90 leading-relaxed font-mono text-[11px] bg-black/50 p-3 rounded-lg border border-rose-500/20 whitespace-pre-wrap">
+                      {testResult.error}
+                    </p>
+                    {testResult.availableModels && testResult.availableModels.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-[11px] text-zinc-400">Chọn nhanh model khả dụng:</span>
+                        {testResult.availableModels.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setOrchestratorModel(m)}
+                            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-mono text-emerald-300 hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             )}

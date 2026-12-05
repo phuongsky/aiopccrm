@@ -209,10 +209,12 @@ export default function AgentDetailClient({ agentId }: { agentId: string }) {
   const canControl = agent.canControl !== false;
   const isFired = agent.active === false;
   const isCoo = agent.id === "ai_coo";
-  const totalTasks = Object.values(agent.stats.tasksByStatus).reduce((a, b) => a + b, 0);
-  const completedTasks = agent.stats.tasksByStatus["COMPLETED"] ?? 0;
+  const tasksByStatus = agent.stats?.tasksByStatus ?? {};
+  const auditByAction = agent.stats?.auditByAction ?? {};
+  const totalTasks = Object.values(tasksByStatus).reduce((a, b) => a + b, 0);
+  const completedTasks = tasksByStatus["COMPLETED"] ?? 0;
   const successRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
-  const modelCallCount = agent.stats.auditByAction["MODEL_CALL_COST"] ?? 0;
+  const modelCallCount = auditByAction["MODEL_CALL_COST"] ?? 0;
   const isBudgetSuspended = agent.status === "SUSPENDED" && agent.suspendedReason === "BUDGET_CAP_EXCEEDED";
 
   async function handleResetCost() {

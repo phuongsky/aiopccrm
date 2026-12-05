@@ -112,6 +112,96 @@ pub async fn complete_with_retry(
     }
 }
 
+pub async fn fetch_custom_llm_models(base_url: &str, api_key: Option<&str>) -> Vec<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let models_url = if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        format!("{prefix}/models")
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
+    };
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    let mut req = client.get(&models_url).header("accept", "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(json) = resp.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|x| x == id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    }
+    if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            let name = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .or_else(|| item.get("model"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(n) = name {
+                if !out.iter().any(|x| x == n) {
+                    out.push(n.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn sanitize_provider_error(raw: &str) -> String {
+    fn unwrap_json(text: &str, depth: u8) -> Option<String> {
+        if depth > 3 {
+            return None;
+        }
+        let trimmed = text.trim();
+        let start = trimmed.find('{')?;
+        let end = trimmed.rfind('}')?;
+        if end <= start {
+            return None;
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+        let extracted = parsed
+            .get("error")
+            .and_then(|e| e.get("message").or_else(|| e.get("detail")).or(Some(e)))
+            .and_then(|v| v.as_str())
+            .or_else(|| parsed.get("message").and_then(|v| v.as_str()))
+            .or_else(|| parsed.get("detail").and_then(|v| v.as_str()))?;
+        let trimmed_ext = extracted.trim();
+        if trimmed_ext.is_empty() {
+            return None;
+        }
+        Some(unwrap_json(trimmed_ext, depth + 1).unwrap_or_else(|| trimmed_ext.to_string()))
+    }
+
+    unwrap_json(raw, 0).unwrap_or_else(|| raw.trim().to_string())
+}
+
 pub fn resolve_provider(cfg: &LlmConfig) -> Result<Arc<dyn LlmProvider>, LlmError> {
     let client = Client::builder()
         .timeout(Duration::from_secs(90))
@@ -122,11 +212,15 @@ pub fn resolve_provider(cfg: &LlmConfig) -> Result<Arc<dyn LlmProvider>, LlmErro
         match forced.trim().to_lowercase().as_str() {
             "custom" => {
                 if let Some(url) = non_empty(&cfg.custom_llm_url) {
+                    let model = non_empty(&cfg.orchestrator_model)
+                        .or_else(|| non_empty(&cfg.custom_llm_model))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| "llama3".into());
                     return Ok(Arc::new(OpenAiCompatibleProvider {
                         client,
                         base_url: url.trim_end_matches('/').to_string(),
                         api_key: cfg.custom_llm_api_key.clone().unwrap_or_else(|| "local-key".into()),
-                        model: cfg.custom_llm_model.clone().unwrap_or_else(|| "llama3".into()),
+                        model,
                         provider_name: "custom",
                     }));
                 }
@@ -176,11 +270,15 @@ pub fn resolve_provider(cfg: &LlmConfig) -> Result<Arc<dyn LlmProvider>, LlmErro
     // Auto-detect order matching .env.example:
     // 1. CUSTOM_LLM_URL -> 2. GEMINI_API_KEY -> 3. OPENAI_API_KEY -> 4. ANTHROPIC_API_KEY
     if let Some(url) = non_empty(&cfg.custom_llm_url) {
+        let model = non_empty(&cfg.orchestrator_model)
+            .or_else(|| non_empty(&cfg.custom_llm_model))
+            .map(str::to_string)
+            .unwrap_or_else(|| "llama3".into());
         return Ok(Arc::new(OpenAiCompatibleProvider {
             client,
             base_url: url.trim_end_matches('/').to_string(),
             api_key: cfg.custom_llm_api_key.clone().unwrap_or_else(|| "local-key".into()),
-            model: cfg.custom_llm_model.clone().unwrap_or_else(|| "llama3".into()),
+            model,
             provider_name: "custom",
         }));
     }

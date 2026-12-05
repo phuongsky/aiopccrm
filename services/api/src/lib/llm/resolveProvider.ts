@@ -105,9 +105,12 @@ export function resolveLlm(override?: Partial<DynamicLlmConfig>): ResolvedLlm | 
 
     if (provider === "custom") {
       const baseUrl = cfg.customLlmUrl || "http://localhost:11434/v1";
-      const model = cfg.orchestratorModel && !cfg.orchestratorModel.startsWith("gemini")
-        ? cfg.orchestratorModel
-        : (env.customLlmModel || DEFAULT_MODELS.custom);
+      const hasExplicitOverrideModel = Boolean(override?.orchestratorModel?.trim());
+      const model =
+        cfg.orchestratorModel &&
+        (hasExplicitOverrideModel || !cfg.orchestratorModel.startsWith("gemini"))
+          ? cfg.orchestratorModel
+          : (env.customLlmModel || DEFAULT_MODELS.custom);
       return {
         provider: "custom",
         model,
